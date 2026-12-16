@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ระบบทุเรียนเนื้อ</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#111214">
+<meta name="claude:search" content="ต้นแบบเว็บแอปสำหรับธุรกิจรับซื้อทุเรียนเกรดตกไซส์ แล้วกระจายไปให้พนักงานแกะเนื้อขายตามจุดขายหลายจังหวัด ผู้ใช้ล็อกอินเป็นผู้บริหาร หัวหน้าเขต หรือลูกน้อง แล้วบันทึกการรับซื้อ กระจายของ ยืนยันรับของ ปิดยอดรายวัน งบการปฏิบัติงาน และอนุมัติ หน้าตาเป็นแอปมือถือโทนอะลูมิเนียม แท็บสีส้ม มีระบบสิทธิ์แบบ role-based">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&family=IBM+Plex+Sans+Thai:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--card:light-dark(#fff,#1e2023);--ink:light-dark(#111214,#eceef0);--mut:light-dark(#5b5f66,#9ba0a8);--line:light-dark(#d4d6da,#2e3135);--acc:#ff4f00;--accs:light-dark(#fff1ea,#3a1d10);--ok:light-dark(#18804a,#4cc27f);--bad:light-dark(#c42318,#ff6b5e);--warn:light-dark(#9a6700,#f0b43c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,"IBM Plex Sans Thai",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{line-height:1.15;margin:0}h2{font-size:22px;font-weight:700}h3{font-size:17px;font-weight:600}
+button,input,select{font:inherit;font-size:16px;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-weight:500}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}button.sm{min-height:36px;padding:0 12px;font-size:14px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,select{min-height:44px;width:100%;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg)}
+label{display:grid;gap:4px;font-size:14px;color:var(--mut)}
+pre,.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:15px}th,td{text-align:start;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:13px;color:var(--mut);font-weight:500}td.n,th.n{text-align:end;font-variant-numeric:tabular-nums}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}.stack td.n{text-align:start}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<style>
+header{background:#111214;color:#eceef0;padding:14px 16px}
+.hin{max-width:1240px;margin:0 auto;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.brand{display:flex;gap:10px;align-items:center}.dot{width:14px;height:14px;border-radius:50%;background:var(--acc);flex:none}
+.brand b{font-size:18px}.brand small{color:#9ba0a8;font-size:13px;display:block}
+.who{display:flex;gap:8px;align-items:center;font-size:14px}.who button{background:#24272b;border-color:#3a3d42;color:#eceef0}
+.chip{display:inline-block;padding:2px 10px;border-radius:99px;font-size:13px;background:var(--acc);color:#fff;font-weight:500}
+nav{background:#111214;border-top:1px solid #2a2d31}
+nav .scroll{max-width:1240px;margin:0 auto;display:flex;gap:4px;padding:0 10px}
+nav button{flex:none;background:none;border:0;border-bottom:3px solid transparent;border-radius:0;color:#b9bdc4;min-height:48px}
+nav button[aria-current=true]{color:#fff;border-bottom-color:var(--acc)}
+main{max-width:1240px;margin:0 auto;padding:20px 16px 60px;display:grid;gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;display:grid;gap:12px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+.kpis{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.kpi span{font-size:13px;color:var(--mut)}.kpi b{display:block;font-size:30px;line-height:1.1;font-variant-numeric:tabular-nums}.kpi em{font-style:normal;font-size:13px;color:var(--mut)}
+.form{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));align-items:end}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.mut{color:var(--mut);font-size:14px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+.bar{height:10px;background:var(--bg);border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:var(--acc);border-radius:99px}
+.bar.over i{background:var(--bad)}
+.brow{display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr) auto;gap:10px;align-items:center;font-size:14px}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;border:1px solid var(--line);white-space:nowrap}
+.tag.p{border-color:var(--warn);color:var(--warn)}.tag.a{border-color:var(--ok);color:var(--ok)}.tag.r{border-color:var(--bad);color:var(--bad)}
+.alert{border-inline-start:4px solid var(--bad);background:var(--accs);padding:10px 12px;border-radius:8px;font-size:14px}
+.sample{font-size:13px;color:var(--mut)}
+#toast{position:fixed;inset-inline:16px;bottom:16px;max-width:420px;margin:0 auto;background:#111214;color:#fff;padding:12px 16px;border-radius:12px;opacity:0;transform:translateY(10px);transition:.2s;pointer-events:none}
+#toast.on{opacity:1;transform:none}
+</style>
+<style>.inp{display:grid;gap:10px;max-width:420px}.err{color:var(--bad);font-size:14px;min-height:1.2em}#fresh{display:none}#fresh.on{display:inline-flex;align-items:center}</style>
+<header><div class="hin">
+  <div class="brand"><span class="dot"></span><div><b>ระบบทุเรียนเนื้อ</b><small>รับซื้อ นครศรีฯ → กระจายจุดขาย · เฟส 1</small></div></div>
+  <div class="who" id="who"></div>
+</div></header>
+<nav id="nav" hidden><div class="scroll" id="tabs"></div></nav>
+
+<style>
+.login{max-width:760px;margin:0 auto;display:grid;gap:16px}
+.login h1{font-size:40px;line-height:1.05}
+.users{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+.users button{text-align:start;padding:14px;min-height:84px;display:grid;gap:2px;border-radius:14px}
+.users button:hover{border-color:var(--acc)}
+</style>
+<main id="main"></main>
+<div id="toast" role="status"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

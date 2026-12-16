@@ -1,0 +1,128 @@
+rules_version = '2';
+// กฎสิทธิ์ระบบทุเรียนเนื้อ
+// หลักการ: สิทธิ์มาจากเอกสาร roles/{role}.perms และขอบเขตจาก roles/{role}.scope
+// เพิ่มบทบาทใหม่ = เพิ่มเอกสารใน roles ไม่ต้องแก้ไฟล์นี้
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /orgs/{org} {
+
+      function signed() { return request.auth != null; }
+      function base() { return /databases/$(database)/documents/orgs/$(org); }
+      function memPath() { return /databases/$(database)/documents/orgs/$(org)/members/$(request.auth.uid); }
+      function me() { return get(memPath()).data; }
+      function isMember() { return signed() && exists(memPath()) && me().active == true; }
+      function myRole() { return get(/databases/$(database)/documents/orgs/$(org)/roles/$(me().role)).data; }
+      function can(p) { return isMember() && p in myRole().perms; }
+      function sc() { return myRole().scope; }
+      // ขอบเขต: all = ทุกจุด, province = จังหวัดที่ดูแล, own = จุดของตัวเอง
+      function inScope(d) {
+        return isMember() && (sc() == 'all'
+          || (sc() == 'own' && d.pt in me().points)
+          || (sc() == 'province' && d.prov in me().provs));
+      }
+      function isOwner() { return signed() && get(base()).data.owner == request.auth.uid; }
+      // จังหวัดในเอกสารต้องตรงกับจังหวัดของจุดขายจริง (กันปลอมขอบเขต)
+      function ptProvOk(d) {
+        return d.pt == null
+          ? (sc() == 'all' && d.prov == null)
+          : (exists(/databases/$(database)/documents/orgs/$(org)/points/$(d.pt))
+             && get(/databases/$(database)/documents/orgs/$(org)/points/$(d.pt)).data.prov == d.prov);
+      }
+      function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+      function byMe() { return request.resource.data.by == request.auth.uid; }
+
+      // เอกสารองค์กร: สร้างได้ครั้งเดียว โดยคนที่จะเป็นเจ้าของ
+      allow read: if signed();
+      allow create: if signed() && request.resource.data.owner == request.auth.uid;
+      allow update, delete: if false;
+
+      match /roles/{r} {
+        allow read: if signed();
+        allow write: if isOwner();
+      }
+
+      match /members/{uid} {
+        allow read: if isMember() || (signed() && request.auth.uid == uid);
+        // สมัครเอง = สถานะรออนุมัติ ไม่มีสิทธิ์อะไร / เจ้าของตั้งตัวเองเป็นผู้บริหารตอนตั้งค่าครั้งแรก
+        allow create: if signed() && request.auth.uid == uid && (
+          (request.resource.data.role == 'pending' && request.resource.data.active == false
+            && request.resource.data.points.size() == 0 && request.resource.data.provs.size() == 0)
+          || (isOwner() && request.resource.data.role == 'admin' && request.resource.data.active == true));
+        // แก้บทบาทคนอื่นได้ แต่แก้ของตัวเองไม่ได้
+        allow update: if can('member.manage') && uid != request.auth.uid
+          && onlyChanged(['role', 'active', 'points', 'provs', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /points/{id} {
+        allow read: if isMember();
+        allow create, update: if can('member.manage');
+        allow delete: if false;
+      }
+
+      // ล็อตรับซื้อมีราคาต้นทุน: ลูกน้องอ่านไม่ได้
+      match /lots/{id} {
+        allow read: if can('lot.view');
+        allow create: if can('lot.create') && byMe() && request.resource.data.st == 'ok';
+        allow update: if can('lot.create') && request.resource.data.st == 'cancel' && onlyChanged(['st', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /dists/{id} {
+        allow read: if can('dist.create') || inScope(resource.data);
+        allow create: if can('dist.create') && byMe() && request.resource.data.pt != null
+          && ptProvOk(request.resource.data) && request.resource.data.st == 'sent' && request.resource.data.recv == null;
+        // ปลายทางยืนยันรับได้ครั้งเดียว และแก้ได้แค่ช่องรับของ
+        allow update: if can('receive.confirm') && inScope(resource.data) && resource.data.st == 'sent'
+          && request.resource.data.st == 'received' && request.resource.data.recv is number
+          && request.resource.data.recvBy == request.auth.uid
+          && onlyChanged(['st', 'recv', 'recvBy', 'recvAt']);
+        allow delete: if false;
+      }
+
+      match /closings/{id} {
+        allow read: if inScope(resource.data);
+        allow create: if can('closing.submit') && byMe() && inScope(request.resource.data)
+          && ptProvOk(request.resource.data) && request.resource.data.st == 'pending';
+        allow update: if
+          // อนุมัติ/ตีกลับ: เฉพาะรายการที่รออยู่ และในเขตตัวเอง
+          (can('closing.approve') && inScope(resource.data) && resource.data.st == 'pending'
+            && request.resource.data.st in ['approved', 'rejected']
+            && request.resource.data.apprBy == request.auth.uid
+            && onlyChanged(['st', 'apprBy', 'apprAt', 'rejNote']))
+          // ส่งใหม่หลังถูกตีกลับ: เจ้าของรายการเท่านั้น เปลี่ยนจุด/คนส่งไม่ได้
+          || (can('closing.submit') && resource.data.by == request.auth.uid && resource.data.st == 'rejected'
+            && request.resource.data.st == 'pending' && request.resource.data.by == resource.data.by
+            && request.resource.data.pt == resource.data.pt && request.resource.data.prov == resource.data.prov
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['apprBy', 'apprAt']));
+        allow delete: if false;   // อนุมัติแล้วล็อกถาวร
+      }
+
+      match /budgets/{id} {
+        allow read: if isMember();
+        allow create: if can('budget.manage') && byMe();
+        allow update, delete: if false;
+      }
+
+      match /advances/{id} {
+        allow read: if can('budget.manage') || inScope(resource.data);
+        allow create: if can('budget.manage') && byMe() && request.resource.data.pt != null && ptProvOk(request.resource.data);
+        allow update, delete: if false;
+      }
+
+      match /expenses/{id} {
+        allow read: if inScope(resource.data);
+        allow create: if can('expense.record') && byMe() && ptProvOk(request.resource.data)
+          && (request.resource.data.pt == null || inScope(request.resource.data))
+          && request.resource.data.amt is number && request.resource.data.amt >= 0;
+        allow update, delete: if false;
+      }
+
+      match /log/{id} {
+        allow read: if can('member.manage');
+        allow create: if isMember() && request.resource.data.who == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+  }
+}
