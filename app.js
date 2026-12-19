@@ -25,13 +25,14 @@ const DEFAULT_ROLES = {
 };
 const SCOPE = { all: 'ทุกจุด', province: 'เฉพาะจังหวัดที่ดูแล', own: 'เฉพาะจุดตัวเอง' };
 const VIEWS = [
-  ['dash', 'ภาพรวม', 'report.all'], ['lots', 'รับซื้อ', 'lot.view'], ['dist', 'กระจายของ', 'dist.create'], ['recv', 'รับของ', 'receive.confirm'],
+  ['dash', 'ภาพรวม', 'report.all'], ['lots', 'รับซื้อ', 'lot.view'], ['dist', 'กระจายของ', 'dist.create'], ['recv', 'รับของ', 'receive.confirm'], ['sell', 'ขายหน้าร้าน', 'closing.submit'],
   ['close', 'ปิดยอดรายวัน', 'closing.submit'], ['approve', 'อนุมัติปิดยอด', 'closing.approve'], ['exp', 'งบ/ค่าใช้จ่าย', 'expense.record'], ['team', 'ทีมและสิทธิ์', 'member.manage']
 ];
 const CATS = ['ค่ารถขนส่ง', 'น้ำมัน', 'กล่อง/ถุง', 'น้ำแข็ง', 'ค่าเช่าที่', 'ค่าแรง', 'อื่น ๆ'];
 
 /* ---------- สถานะ ---------- */
-const S = { org: null, roles: {}, points: [], members: [], lots: [], dists: [], closings: [], budgets: [], expenses: [], advances: [], log: [] };
+const S = { org: null, roles: {}, points: [], members: [], lots: [], dists: [], closings: [], budgets: [], expenses: [], advances: [], log: [], sales: [], capital: [] };
+let sellPt = null, sellDay = null, saleKeep = null, focusUntil = 0;
 let user = null, mem = null, phase = 'loading', view = null, editId = null, stale = false, authMode = 'in', authErr = '';
 let unsubs = [], dataUnsubs = [], dataKey = '';
 
@@ -135,7 +136,7 @@ function startData() {
   const sc = role().scope, key = [mem.role, sc, mem.points.join(','), mem.provs.join(','), role().perms.join(',')].join('|');
   if (key === dataKey) return;
   stopAll(dataUnsubs); dataKey = key;
-  ['lots', 'dists', 'closings', 'expenses', 'advances', 'log'].forEach(k => S[k] = []);
+  ['lots', 'dists', 'closings', 'expenses', 'advances', 'log', 'sales', 'capital'].forEach(k => S[k] = []);
   const scoped = n => {
     if (sc === 'all') return col(n);
     if (sc === 'own' && mem.points.length) return query(col(n), where('pt', 'in', mem.points.slice(0, 30)));
@@ -146,6 +147,8 @@ function startData() {
   if (can('lot.view')) add(col('lots'), 'lots', (a, b) => a.date.localeCompare(b.date) || byAt(a, b));
   add(can('dist.create') && sc === 'all' ? col('dists') : scoped('dists'), 'dists', byAt);
   add(scoped('closings'), 'closings', (a, b) => a.date.localeCompare(b.date) || byAt(a, b));
+  add(scoped('sales'), 'sales', byAt);
+  if (can('cost.view')) add(col('capital'), 'capital', byAt);
   add(scoped('expenses'), 'expenses', (a, b) => a.date.localeCompare(b.date) || byAt(a, b));
   add(can('budget.manage') && sc === 'all' ? col('advances') : scoped('advances'), 'advances', byAt);
   if (can('member.manage')) add(query(col('log'), orderBy('at', 'desc'), limit(100)), 'log');
@@ -175,6 +178,7 @@ function render() {
   else if (phase === 'error') m.innerHTML = `<section class="login"><h1>เชื่อมต่อไม่ได้</h1><p class="err">${esc(authErr)}</p><p class="mut">ตรวจค่าใน config.js และกฎใน Firestore ตามคู่มือ</p></section>`;
   else if (!S.roles[mem.role]) m.innerHTML = '<p class="mut">กำลังโหลดสิทธิ์…</p>';
   else m.innerHTML = R[view] ? R[view]() : '<div class="card"><p>บัญชีนี้ยังไม่มีเมนูที่ใช้ได้ แจ้งผู้บริหารให้กำหนดสิทธิ์</p></div>';
+  if (view === 'sell' && Date.now() < focusUntil) $('#fSale')?.elements.kg.focus();
 }
 function loginView() {
   const up = authMode === 'up';
@@ -195,6 +199,26 @@ const opt = (arr, sel) => arr.map(([v, t]) => `<option value="${esc(v)}"${v === 
 const stTag = s => ({ pending: '<span class="tag p">รออนุมัติ</span>', approved: '<span class="tag a">อนุมัติแล้ว</span>', rejected: '<span class="tag r">ตีกลับ</span>', sent: '<span class="tag p">กำลังส่ง</span>', received: '<span class="tag a">รับแล้ว</span>', cancel: '<span class="tag r">ยกเลิก</span>' }[s] || '');
 const roleOpts = sel => opt(Object.entries(S.roles).map(([k, r]) => [k, r.name]), sel);
 
+/* ทุน: ทุนที่ลง + เงินขายที่รับเข้า − ค่าซื้อทุเรียน − ค่าใช้จ่าย = เงินหมุนเวียนคงเหลือ */
+function capCard(withForm) {
+  const cap = sum(S.capital, x => x.amt), buy = sum(S.lots.filter(l => l.st !== 'cancel'), lotAmt), exp = sum(S.expenses, e => e.amt);
+  const inn = sum(liveC(), c => num(c.cash) + num(c.tr)), bal = cap + inn - buy - exp;
+  const admins = S.members.filter(m => m.role === 'admin');
+  const per = admins.map(m => ({ m, amt: sum(S.capital.filter(x => x.who === m.id), x => x.amt) })), mx = Math.max(1, ...per.map(x => Math.abs(x.amt)));
+  return `<div class="card"><h3>ทุนและเงินหมุนเวียน</h3><div class="kpis">
+    <div class="kpi"><span>ทุนทั้งหมด</span><b>${fmt(cap)}</b><em>บาท · ${S.capital.length} รายการ</em></div>
+    <div class="kpi"><span>ใช้ไป</span><b>${fmt(buy + exp)}</b><em>ซื้อ ${fmt(buy)} · ค่าใช้จ่าย ${fmt(exp)}</em></div>
+    <div class="kpi"><span>รับเงินขาย</span><b>${fmt(inn)}</b><em>จากปิดยอดที่ส่งแล้ว</em></div>
+    <div class="kpi"><span>เงินคงเหลือ</span><b class="${bal < 0 ? 'bad' : 'ok'}">${fmt(bal)}</b><em>${cap ? 'ทุน ' + pct(bal / cap) : 'ยังไม่ได้ลงทุน'}</em></div></div>
+    <h3>ทุนแยกตามหุ้นส่วน</h3>${per.map(x => `<div class="brow"><span>${esc(x.m.name)}<br><span class="mut">${cap ? pct(x.amt / cap) + ' ของทุน' : '–'}</span></span><div class="bar"><i style="width:${Math.abs(x.amt) / mx * 100}%"></i></div><b>${fmt(x.amt)}</b></div>`).join('')}
+    ${withForm ? `<form class="form" id="fCap"><label>หุ้นส่วน<select name="who">${opt(admins.map(m => [m.id, m.name]), user.uid)}</select></label>
+      <label>รายการ<select name="kind">${opt([['in', 'ลงทุนเพิ่ม'], ['out', 'ถอนทุน']])}</select></label>
+      <label>จำนวน (บาท)<input name="amt" type="number" min="0" required inputmode="decimal"></label>
+      <label>วันที่<input name="date" type="date" value="${today()}" required></label>
+      <label>หมายเหตุ<input name="note"></label><button class="pri">บันทึกทุน</button></form>
+      <table class="stack"><thead><tr><th>วันที่</th><th>หุ้นส่วน</th><th>หมายเหตุ</th><th class="n">บาท</th></tr></thead><tbody>
+      ${S.capital.slice().reverse().map(x => `<tr><td>${esc(x.date)}</td><td>${esc(mName(x.who))}</td><td>${esc(x.note || '')}</td><td class="n ${x.amt < 0 ? 'bad' : ''}">${fmt(x.amt)}</td></tr>`).join('')}</tbody></table>` : ''}</div>`;
+}
 const R = {
   dash() {
     const pts = myPoints(), st = pts.map(p => ({ p, ...ptStats(p.id) })), cv = can('cost.view');
@@ -230,6 +254,7 @@ const R = {
       <div class="kpi"><span>% เนื้อเฉลี่ย</span><b>${pct(op ? fl / op : 0)}</b><em>แกะ ${fmt(op)} กก. ได้ ${f1(fl)} กก.</em></div>
       ${cv ? `<div class="kpi"><span>ต้นทุนทุเรียน (ตามเนื้อที่ขาย)</span><b>${fmt(cogs)}</b><em>บาท</em></div>` : ''}
       <div class="kpi"><span>ค่าใช้จ่าย</span><b>${fmt(exp)}</b><em>บาท</em></div></div>
+    ${cv ? capCard(false) : ''}
     ${buyCard}
     ${al.length ? `<div class="card"><h3>ต้องดู</h3>${al.map(a => `<div class="alert">${a}</div>`).join('')}</div>` : ''}
     <div class="card"><h3>ยอดขายแยกจุด</h3>
@@ -274,6 +299,34 @@ const R = {
     <div class="card"><h3>ประวัติรับของ</h3><table class="stack"><thead><tr><th>จุด</th><th>ล็อต</th><th class="n">ส่ง</th><th class="n">รับจริง</th><th>สถานะ</th></tr></thead><tbody>
     ${ds.filter(d => d.st === 'received').reverse().map(d => `<tr><td>${esc(pName(d.pt))}</td><td>${esc(d.lotCode)} · ${esc(gOf(d))}</td><td class="n">${f1(d.sent)}</td><td class="n">${f1(d.recv)}</td><td>${stTag(d.st)}</td></tr>`).join('')}</tbody></table></div>`;
   },
+  sell() {
+    const pts = myPoints(), pt = sellPt && inScope(sellPt) ? sellPt : pts[0]?.id, day = sellDay || today();
+    const here = liveSales().filter(x => x.pt === pt), todays = here.filter(x => x.date === day).slice().reverse();
+    const amt = sum(todays, x => x.kg * x.price), cash = sum(todays.filter(x => x.pay === 'cash'), x => x.kg * x.price);
+    const lastPrice = here.at(-1)?.price ?? '', custs = custSummary(here);
+    const canVoid = x => x.by === user.uid || can('closing.approve');
+    return `<section><h2>ขายหน้าร้าน</h2><p class="mut">บันทึกทีละลูกค้า · ตอนปิดยอด กด "ดึงจากรายการขาย" ระบบจะรวมยอดให้</p></section>
+    <form class="card" id="fSale"><div class="form">
+      ${pts.length > 1 ? `<label>จุดขาย<select name="pt" data-sellpt>${opt(pts.map(p => [p.id, p.name]), pt)}</select></label>` : `<input type="hidden" name="pt" value="${esc(pt || '')}">`}
+      <label>ล็อต/เกรด<select name="lot" required>${opt(lotsAt(pt), saleKeep?.lot)}</select></label>
+      <label>ลูกค้า (ไม่บังคับ)<input name="cust" list="custs" placeholder="ชื่อ หรือฉายา" autocomplete="off"></label>
+      <label>เบอร์โทร (ไม่บังคับ)<input name="phone" type="tel" inputmode="tel" placeholder="08x-xxx-xxxx"></label>
+      <label>น้ำหนักเนื้อ (กก.)<input name="kg" type="number" step="0.01" min="0.01" required inputmode="decimal"></label>
+      <label>ราคา/กก.<input name="price" type="number" step="1" min="0" required inputmode="decimal" value="${esc(saleKeep?.price ?? lastPrice)}"></label>
+      <label>จ่ายโดย<select name="pay">${opt([['cash', 'เงินสด'], ['transfer', 'โอน']], saleKeep?.pay)}</select></label>
+      <button class="pri"${pt && lotsAt(pt).length ? '' : ' disabled'}>บันทึกการขาย</button></div>
+      <datalist id="custs">${custs.slice(0, 200).map(c => `<option value="${esc(c.name)}">${esc(c.phone)}</option>`).join('')}</datalist>
+      <p id="saleCalc" class="mut">${pt && !lotsAt(pt).length ? 'จุดนี้ยังไม่มีของที่ยืนยันรับแล้ว' : 'กรอกน้ำหนักและราคา ระบบคิดเงินให้'}</p></form>
+    <div class="row"><label style="max-width:220px">ดูวันที่<input type="date" data-sellday value="${esc(day)}"></label></div>
+    <div class="kpis"><div class="kpi"><span>ลูกค้า${day === today() ? 'วันนี้' : ''}</span><b>${todays.length}</b><em>รายการ</em></div>
+      <div class="kpi"><span>ขายเนื้อ</span><b>${f1(sum(todays, x => x.kg))}</b><em>กก.</em></div>
+      <div class="kpi"><span>ยอดขาย</span><b>${fmt(amt)}</b><em>บาท</em></div>
+      <div class="kpi"><span>เงินสด / โอน</span><b>${fmt(cash)}</b><em>สด · โอน ${fmt(amt - cash)}</em></div></div>
+    <div class="card"><h3>รายการขาย ${esc(day)} · ${esc(pName(pt))}</h3><table class="stack"><thead><tr><th>เวลา</th><th>ลูกค้า</th><th>เกรด</th><th class="n">กก.</th><th class="n">บ./กก.</th><th class="n">รวม</th><th>จ่าย</th><th></th></tr></thead><tbody>
+    ${todays.map(x => `<tr><td>${esc(tstr(x.at))}</td><td>${esc(x.cust || 'ลูกค้าทั่วไป')}${x.phone ? `<br><span class="mut">${esc(x.phone)}</span>` : ''}</td><td>${esc(x.lotCode)} · ${esc(gOf(x))}</td><td class="n">${f1(x.kg)}</td><td class="n">${fmt(x.price)}</td><td class="n">${fmt(x.kg * x.price)}</td><td>${x.pay === 'cash' ? 'สด' : 'โอน'}</td><td>${canVoid(x) ? `<button class="sm" data-act="voidSale" data-id="${esc(x.id)}">ยกเลิก</button>` : ''}</td></tr>`).join('')}</tbody></table>${todays.length ? '' : '<p class="mut">ยังไม่มีรายการ</p>'}</div>
+    <div class="card"><h3>ลูกค้าประจำ · ${esc(pName(pt))}</h3><table class="stack"><thead><tr><th>ลูกค้า</th><th>เบอร์</th><th class="n">ครั้ง</th><th class="n">กก.รวม</th><th class="n">ยอดรวม</th><th>ล่าสุด</th></tr></thead><tbody>
+    ${custs.slice(0, 20).map(c => `<tr><td>${esc(c.name || '–')}</td><td>${esc(c.phone || '–')}</td><td class="n">${c.n}</td><td class="n">${f1(c.kg)}</td><td class="n">${fmt(c.amt)}</td><td>${esc(c.last)}</td></tr>`).join('')}</tbody></table>${custs.length ? '' : '<p class="mut">ยังไม่มีลูกค้าที่บันทึกชื่อหรือเบอร์</p>'}</div>`;
+  },
   close() {
     const pts = myPoints(), e = editId ? S.closings.find(c => c.id === editId) : null, ptId = e?.pt || pts[0]?.id;
     const lotsHere = lotsAt(ptId), mine = S.closings.filter(c => inScope(c.pt)).slice().reverse();
@@ -291,7 +344,7 @@ const R = {
       <label>เนื้อเหลือยกไป (กก.)<input name="left" type="number" step="0.1" min="0" inputmode="decimal" value="${e?.left ?? 0}"></label>
       <label>เนื้อเสีย/ทิ้ง (กก.)<input name="waste" type="number" step="0.1" min="0" inputmode="decimal" value="${e?.waste ?? 0}"></label>
     </div><p id="calc" class="mut">กรอกตัวเลขแล้วระบบจะเช็กยอดเงินให้</p>
-    <div class="row"><button class="pri"${pts.length ? '' : ' disabled'}>${e ? 'ส่งใหม่' : 'ส่งปิดยอด'}</button>${e ? '<button type="button" data-act="cancelEdit">ยกเลิกแก้ไข</button>' : ''}</div></form>
+    <div class="row"><button type="button" data-act="pullSales">ดึงจากรายการขาย</button><button class="pri"${pts.length ? '' : ' disabled'}>${e ? 'ส่งใหม่' : 'ส่งปิดยอด'}</button>${e ? '<button type="button" data-act="cancelEdit">ยกเลิกแก้ไข</button>' : ''}</div></form>
     <div class="card"><h3>ยอดที่ส่งแล้ว</h3><table class="stack"><thead><tr><th>วันที่</th><th>จุด</th><th class="n">% เนื้อ</th><th class="n">ขาย (กก.)</th><th class="n">ต้องได้</th><th class="n">ส่งจริง</th><th>สถานะ</th></tr></thead><tbody>
     ${mine.map(c => `<tr><td>${esc(c.date)}<br><span class="mut">${esc(c.lotCode)} · ${esc(gOf(c))}</span></td><td>${esc(pName(c.pt))}</td><td class="n">${pct(c.flesh / c.opened)}</td><td class="n">${f1(c.sold)}</td><td class="n">${fmt(expect(c))}</td><td class="n ${diff(c) < -1 ? 'bad' : ''}">${fmt(num(c.cash) + num(c.tr))}</td><td>${stTag(c.st)} ${c.st === 'rejected' && c.by === user.uid ? `<button class="sm" data-act="edit" data-id="${esc(c.id)}">แก้ไข</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
   },
@@ -309,6 +362,7 @@ const R = {
     const pts = myPoints(), mgr = can('budget.manage'), all = role().scope === 'all';
     const exs = S.expenses.slice().reverse(), bud = S.budgets.at(-1);
     return `<section><h2>${mgr ? 'งบการปฏิบัติงาน' : 'ค่าใช้จ่ายหน้างาน'}</h2><p class="mut">${mgr ? 'ตั้งงบต่อรอบ และให้เงินทดรองแต่ละจุด แล้วติดตามว่าใช้ไปเท่าไร' : 'บันทึกทุกครั้งที่จ่ายจากเงินทดรอง'}</p></section>
+    ${mgr && can('cost.view') ? capCard(true) : ''}
     ${mgr ? `<div class="grid">${S.budgets.map(b => { const u = sum(S.expenses.filter(e => e.bud === b.id), e => e.amt); return `<div class="card"><h3>${esc(b.name)}</h3><div class="bar${u > b.amt ? ' over' : ''}"><i style="width:${b.amt ? Math.min(100, u / b.amt * 100) : 0}%"></i></div><div class="row" style="justify-content:space-between"><span>ใช้ ${fmt(u)} / ${fmt(b.amt)}</span><b class="${u > b.amt ? 'bad' : 'ok'}">${u > b.amt ? 'เกิน ' : 'เหลือ '}${fmt(Math.abs(b.amt - u))}</b></div></div>`; }).join('')}
     <form class="card" id="fBud"><h3>ตั้งงบรอบใหม่</h3><label>ชื่อรอบ<input name="name" required placeholder="เช่น รอบ 19–25 ธ.ค."></label><label>งบ (บาท)<input name="amt" type="number" min="0" required inputmode="decimal"></label><button>ตั้งงบ</button></form></div>` : ''}
     <div class="card"><h3>เงินทดรองแต่ละจุด</h3>
@@ -343,6 +397,14 @@ const R = {
     ${S.log.slice(0, 50).map(l => `<tr><td>${esc(tstr(l.at))}</td><td>${esc(mName(l.who))}</td><td>${esc(l.a)}</td></tr>`).join('')}</tbody></table></div>`;
   }
 };
+/* ลูกค้า: ใช้เบอร์โทรเป็นตัวระบุถ้ามี ไม่มีก็ใช้ชื่อ */
+const custKey = x => (x.phone || '').replace(/\D/g, '') || (x.cust || '').trim().toLowerCase();
+const liveSales = () => S.sales.filter(x => x.st !== 'void');
+function custSummary(list) {
+  const m = new Map();
+  list.filter(x => custKey(x)).forEach(x => { const k = custKey(x), o = m.get(k) || { name: x.cust || '', phone: x.phone || '', n: 0, kg: 0, amt: 0, last: '' }; o.n++; o.kg += x.kg; o.amt += x.kg * x.price; if (x.date >= o.last) { o.last = x.date; if (x.cust) o.name = x.cust; if (x.phone) o.phone = x.phone; } m.set(k, o); });
+  return [...m.values()].sort((a, b) => b.amt - a.amt);
+}
 const lotsAt = pid => { const m = new Map(); S.dists.filter(d => d.pt === pid && d.st === 'received').forEach(d => m.set(d.lot + '|' + gOf(d), d.lotCode + ' · ' + gOf(d))); return [...m]; };
 
 /* ---------- เหตุการณ์ ---------- */
@@ -352,6 +414,15 @@ document.addEventListener('click', ev => {
   const a = b.dataset.act, id = b.dataset.id;
   if (a === 'logout') { coreOn = false; authMode = 'in'; authErr = ''; signOut(auth); }
   if (a === 'refresh') render();
+  if (a === 'voidSale') { const x = S.sales.find(y => y.id === id); if (!x) return; run(updateDoc(dref('sales', id), { st: 'void', voidBy: user.uid, voidAt: serverTimestamp() }), 'ยกเลิกรายการแล้ว'); audit(`ยกเลิกการขาย ${x.cust || 'ลูกค้าทั่วไป'} ${x.kg} กก. (${pName(x.pt)})`); }
+  if (a === 'pullSales') {
+    const f = $('#fClose'), E = f.elements, pt = E.pt.value, key = E.lot.value, day = E.date.value;
+    const xs = liveSales().filter(x => x.pt === pt && x.date === day && x.lot + '|' + gOf(x) === key);
+    if (!xs.length) return toast('ไม่มีรายการขายของล็อต/เกรดนี้ในวันนั้น');
+    const kg = sum(xs, x => x.kg), amt = sum(xs, x => x.kg * x.price), cash = sum(xs.filter(x => x.pay === 'cash'), x => x.kg * x.price);
+    E.sold.value = +kg.toFixed(2); E.price.value = +(amt / kg).toFixed(2); E.cash.value = Math.round(cash); E.tr.value = Math.round(amt - cash);
+    E.sold.dispatchEvent(new Event('input', { bubbles: true })); toast(`ดึง ${xs.length} รายการ · ${f1(kg)} กก. · ${fmt(amt)} บาท`);
+  }
   if (a === 'addRow') { $('#gRows').insertAdjacentHTML('beforeend', gRow()); $('#gRows').lastElementChild.querySelector('input').focus(); }
   if (a === 'delRow') { const rows = $('#gRows'); if (rows.children.length > 1) b.closest('.grow').remove(); else toast('ต้องมีอย่างน้อย 1 เกรด'); lotSum(); }
   if (a === 'mode') { authMode = authMode === 'in' ? 'up' : 'in'; authErr = ''; render(); }
@@ -369,12 +440,15 @@ document.addEventListener('click', ev => {
 });
 document.addEventListener('change', ev => {
   const s = ev.target;
+  if (s.dataset.sellpt != null) { sellPt = s.value; render(); return; }
+  if (s.dataset.sellday != null) { sellDay = s.value; render(); return; }
   if (s.name === 'pt' && s.form?.id === 'fClose') s.form.elements.lot.innerHTML = opt(lotsAt(s.value));
 });
 document.addEventListener('input', ev => {
   const f = ev.target.form; if (!f || !f.closest('#main')) return;
   f.dataset.dirty = 1;
   if (f.id === 'fLot') return lotSum();
+  if (f.id === 'fSale') { const E = f.elements, t = num(E.kg.value) * num(E.price.value); $('#saleCalc').innerHTML = `ลูกค้าจ่าย <b>${fmt(t)}</b> บาท`; return; }
   if (f.id !== 'fClose') return;
   const g = n => num(f.elements[n].value), ex = g('sold') * g('price'), got = g('cash') + g('tr'), d = got - ex, y = g('opened') ? g('flesh') / g('opened') : 0;
   $('#calc').innerHTML = `% เนื้อ <b>${pct(y)}</b> · ต้องได้ <b>${fmt(ex)}</b> บาท · ส่งจริง <b>${fmt(got)}</b> · <b class="${d < -1 ? 'bad' : 'ok'}">${d < -1 ? 'ขาด ' + fmt(-d) : d > 1 ? 'เกิน ' + fmt(d) : 'ยอดตรง'}</b>${g('sold') > g('flesh') + 0.01 ? ' · <span class="warn">ขายมากกว่าเนื้อที่แกะวันนี้ (รวมเนื้อยกมา?)</span>' : ''}`;
@@ -447,6 +521,16 @@ document.addEventListener('submit', async ev => {
     case 'fBud': run(addDoc(col('budgets'), { name: v.name.trim(), amt: num(v.amt), by: uid, at: serverTimestamp() }), 'ตั้งงบแล้ว'); audit('ตั้งงบ ' + v.name + ' ' + v.amt + ' บาท'); break;
     case 'fAdv': run(addDoc(col('advances'), { pt: v.pt, prov: pProv(v.pt), amt: num(v.amt), by: uid, at: serverTimestamp() }), 'เพิ่มเงินทดรองแล้ว'); audit(`ให้เงินทดรอง ${pName(v.pt)} ${v.amt} บาท`); break;
     case 'fExp': { const pt = v.pt || null; run(addDoc(col('expenses'), { bud: v.bud || null, pt, prov: pt ? pProv(pt) : null, cat: v.cat, amt: num(v.amt), note: v.note.trim(), by: uid, date: today(), at: serverTimestamp() }), 'บันทึกค่าใช้จ่ายแล้ว'); audit(`ค่าใช้จ่าย ${v.cat} ${v.amt} บาท (${pName(pt)})`); break; }
+    case 'fSale': {
+      const pt = v.pt; if (!pt || !inScope(pt)) return toast('ไม่มีสิทธิ์จุดนี้');
+      const [lid, g] = (v.lot || '').split('|'); if (!lid) return toast('ยังไม่มีของที่รับแล้ว');
+      const lc = (lotsAt(pt).find(x => x[0] === v.lot)?.[1] || '').split(' · ')[0], kg = num(v.kg), price = num(v.price);
+      run(addDoc(col('sales'), { date: today(), pt, prov: pProv(pt), lot: lid, grade: g || G0, lotCode: lc, cust: v.cust.trim(), phone: v.phone.trim(), kg, price, pay: v.pay, st: 'ok', by: uid, at: serverTimestamp() }), `บันทึกแล้ว · ${fmt(kg * price)} บาท`);
+      sellPt = pt; sellDay = null; saleKeep = { lot: v.lot, price: v.price, pay: v.pay }; focusUntil = Date.now() + 1500;
+      audit(`ขาย ${v.cust || 'ลูกค้าทั่วไป'} ${kg} กก. (${pName(pt)})`);
+      return render();
+    }
+    case 'fCap': { const amt = num(v.amt) * (v.kind === 'out' ? -1 : 1); run(addDoc(col('capital'), { who: v.who, amt, date: v.date, note: v.note.trim(), by: uid, at: serverTimestamp() }), v.kind === 'out' ? 'บันทึกถอนทุนแล้ว' : 'บันทึกทุนแล้ว'); audit(`${v.kind === 'out' ? 'ถอนทุน' : 'ลงทุน'} ${mName(v.who)} ${v.amt} บาท`); break; }
     case 'fPt': run(addDoc(col('points'), { name: v.name.trim(), prov: v.prov.trim(), at: serverTimestamp() }), 'เพิ่มจุดขายแล้ว'); audit('เพิ่มจุดขาย ' + v.name + ' (' + v.prov + ')'); break;
     default: return;
   }
