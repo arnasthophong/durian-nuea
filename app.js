@@ -145,7 +145,7 @@ function startData() {
   };
   const add = (q, k, s) => q && dataUnsubs.push(snap(q, k, s));
   if (can('lot.view')) add(col('lots'), 'lots', (a, b) => a.date.localeCompare(b.date) || byAt(a, b));
-  add(can('dist.create') && sc === 'all' ? col('dists') : scoped('dists'), 'dists', byAt);
+  add(can('dist.create') ? col('dists') : scoped('dists'), 'dists', byAt); // คนกระจายของต้องเห็นทุกการส่ง จะได้คิดน้ำหนักคงเหลือถูก
   add(scoped('closings'), 'closings', (a, b) => a.date.localeCompare(b.date) || byAt(a, b));
   add(scoped('sales'), 'sales', byAt);
   if (can('cost.view')) add(col('capital'), 'capital', byAt);
@@ -218,6 +218,24 @@ function capCard(withForm) {
       <label>หมายเหตุ<input name="note"></label><button class="pri">บันทึกทุน</button></form>
       <table class="stack"><thead><tr><th>วันที่</th><th>หุ้นส่วน</th><th>หมายเหตุ</th><th class="n">บาท</th></tr></thead><tbody>
       ${S.capital.slice().reverse().map(x => `<tr><td>${esc(x.date)}</td><td>${esc(mName(x.who))}</td><td>${esc(x.note || '')}</td><td class="n ${x.amt < 0 ? 'bad' : ''}">${fmt(x.amt)}</td></tr>`).join('')}</tbody></table>` : ''}</div>`;
+}
+/* ตารางสิทธิ์: เจ้าของระบบติ๊กแก้ได้ (ผู้บริหารแก้ไม่ได้ กันล็อกตัวเองออก) */
+const isOwner = () => S.org?.owner === user?.uid;
+function roleCard() {
+  const own = isOwner(), ids = Object.keys(S.roles).sort((a, b) => (a === 'admin' ? -1 : b === 'admin' ? 1 : 0)), lock = id => !own || id === 'admin';
+  return `<div class="card"><h3>ตารางสิทธิ์</h3>
+    <p class="mut">${own ? 'ติ๊กเลือกสิทธิ์แล้วกด "บันทึก" ใต้บทบาทนั้น · มีผลทันทีกับทุกคนในบทบาท · บทบาทผู้บริหารล็อกไว้ไม่ให้แก้' : 'เฉพาะเจ้าของระบบแก้สิทธิ์ได้'}</p>
+    <div class="scroll"><table><thead><tr><th>สิทธิ์</th>${ids.map(id => `<th class="n">${esc(S.roles[id].name)}<br><code class="mut">${esc(id)}</code></th>`).join('')}</tr></thead><tbody>
+    ${Object.entries(PERMS).map(([k, t]) => `<tr><td>${esc(t)}<br><code class="mut">${k}</code></td>${ids.map(id => `<td class="n"><input type="checkbox" style="width:22px;min-height:22px" data-rp="${esc(id)}" value="${k}" aria-label="${esc(S.roles[id].name)}: ${esc(t)}"${S.roles[id].perms.includes(k) ? ' checked' : ''}${lock(id) ? ' disabled' : ''}></td>`).join('')}</tr>`).join('')}
+    <tr><td><b>ขอบเขตข้อมูล</b></td>${ids.map(id => `<td class="n">${lock(id) ? esc(SCOPE[S.roles[id].scope]) : `<select data-rs="${esc(id)}" aria-label="ขอบเขต ${esc(S.roles[id].name)}">${opt(Object.entries(SCOPE), S.roles[id].scope)}</select>`}</td>`).join('')}</tr>
+    ${own ? `<tr><td></td>${ids.map(id => `<td class="n">${lock(id) ? '' : `<button class="sm pri" data-act="saveRole" data-id="${esc(id)}">บันทึก</button>`}</td>`).join('')}</tr>` : ''}
+    </tbody></table></div>
+    ${own ? `<form class="form" id="fRole"><label>เพิ่มบทบาทใหม่ · ชื่อ<input name="name" required placeholder="เช่น ฝ่ายจัดซื้อ"></label>
+      <label>รหัส (อังกฤษตัวเล็ก)<input name="id" required pattern="[a-z][a-z0-9_]{1,20}" placeholder="เช่น buyer"></label>
+      <label>ขอบเขต<select name="scope">${opt(Object.entries(SCOPE), 'own')}</select></label>
+      <label>เริ่มจากสิทธิ์ของ<select name="base"><option value="">ไม่มี (ว่าง)</option>${opt(ids.map(id => [id, S.roles[id].name]))}</select></label>
+      <button>เพิ่มบทบาท</button></form>` : ''}
+    <p class="sample">ลูกน้องควรมี "ยืนยันรับของ", "ส่งปิดยอด" และ "บันทึกค่าใช้จ่าย" · หน้ากระจายของต้องมี "ดูล็อตรับซื้อ" ด้วย ซึ่งจะเห็นราคาซื้อ</p></div>`;
 }
 const R = {
   dash() {
@@ -389,10 +407,7 @@ const R = {
     <div class="card"><h3>สมาชิก</h3>${S.members.filter(m => m.active).map(m => `<div style="display:grid;gap:6px"><div class="row" style="justify-content:space-between"><b>${esc(m.name)} <span class="mut">${esc(m.email)}</span></b><span><span class="chip">${esc(S.roles[m.role]?.name || m.role)}</span> <span class="mut">${esc(care(m))}</span></span></div>${m.id === user.uid ? '<span class="mut">บัญชีของคุณ (แก้บทบาทตัวเองไม่ได้)</span>' : `<details><summary class="mut">แก้บทบาท/จุด</summary>${assign(m)}<button class="sm" data-act="deact" data-id="${esc(m.id)}">ปิดการใช้งาน</button></details>`}</div>`).join('<hr style="border:0;border-top:1px solid var(--line)">')}</div>
     <div class="card"><h3>จุดขาย</h3><table><tbody>${S.points.map(p => `<tr><td>${esc(p.name)}</td><td>${esc(p.prov)}</td><td class="mut">${esc(S.members.filter(m => m.points.includes(p.id)).map(m => m.name).join(', ') || 'ยังไม่มีพนักงาน')}</td></tr>`).join('')}</tbody></table>
     <form class="form" id="fPt"><label>ชื่อจุดใหม่<input name="name" required></label><label>จังหวัด<input name="prov" required placeholder="เช่น นราธิวาส" list="provs"></label><datalist id="provs">${provs.map(p => `<option value="${esc(p)}">`).join('')}</datalist><button>เพิ่มจุดขาย</button></form></div>
-    <div class="card"><h3>ตารางสิทธิ์</h3><div class="scroll"><table><thead><tr><th>สิทธิ์</th>${Object.values(S.roles).map(r => `<th class="n">${esc(r.name)}</th>`).join('')}</tr></thead><tbody>
-    ${Object.entries(PERMS).map(([k, t]) => `<tr><td>${esc(t)}<br><code class="mut">${k}</code></td>${Object.values(S.roles).map(r => `<td class="n">${r.perms.includes(k) ? '<b class="ok">✓</b>' : '<span class="mut">–</span>'}</td>`).join('')}</tr>`).join('')}
-    <tr><td><b>ขอบเขตข้อมูล</b></td>${Object.values(S.roles).map(r => `<td class="n">${esc(SCOPE[r.scope])}</td>`).join('')}</tr></tbody></table></div>
-    <p class="sample">เพิ่มหรือแก้บทบาท: Firebase Console → Firestore → orgs/${esc(ORG_ID)}/roles (ดูคู่มือ)</p></div>
+    ${roleCard()}
     <div class="card"><h3>ประวัติการแก้ไข</h3><table class="stack"><thead><tr><th>เวลา</th><th>ใคร</th><th>ทำอะไร</th></tr></thead><tbody>
     ${S.log.slice(0, 50).map(l => `<tr><td>${esc(tstr(l.at))}</td><td>${esc(mName(l.who))}</td><td>${esc(l.a)}</td></tr>`).join('')}</tbody></table></div>`;
   }
@@ -414,6 +429,11 @@ document.addEventListener('click', ev => {
   const a = b.dataset.act, id = b.dataset.id;
   if (a === 'logout') { coreOn = false; authMode = 'in'; authErr = ''; signOut(auth); }
   if (a === 'refresh') render();
+  if (a === 'saveRole' && isOwner() && id !== 'admin') {
+    const perms = [...document.querySelectorAll(`[data-rp="${CSS.escape(id)}"]:checked`)].map(x => x.value), scope = document.querySelector(`[data-rs="${CSS.escape(id)}"]`)?.value || S.roles[id].scope;
+    run(setDoc(dref('roles', id), { ...S.roles[id], perms, scope }), 'บันทึกสิทธิ์ ' + S.roles[id].name + ' แล้ว');
+    audit(`แก้สิทธิ์บทบาท ${S.roles[id].name}: ${perms.join(', ')} · ${SCOPE[scope]}`);
+  }
   if (a === 'voidSale') { const x = S.sales.find(y => y.id === id); if (!x) return; run(updateDoc(dref('sales', id), { st: 'void', voidBy: user.uid, voidAt: serverTimestamp() }), 'ยกเลิกรายการแล้ว'); audit(`ยกเลิกการขาย ${x.cust || 'ลูกค้าทั่วไป'} ${x.kg} กก. (${pName(x.pt)})`); }
   if (a === 'pullSales') {
     const f = $('#fClose'), E = f.elements, pt = E.pt.value, key = E.lot.value, day = E.date.value;
@@ -531,6 +551,15 @@ document.addEventListener('submit', async ev => {
       return render();
     }
     case 'fCap': { const amt = num(v.amt) * (v.kind === 'out' ? -1 : 1); run(addDoc(col('capital'), { who: v.who, amt, date: v.date, note: v.note.trim(), by: uid, at: serverTimestamp() }), v.kind === 'out' ? 'บันทึกถอนทุนแล้ว' : 'บันทึกทุนแล้ว'); audit(`${v.kind === 'out' ? 'ถอนทุน' : 'ลงทุน'} ${mName(v.who)} ${v.amt} บาท`); break; }
+    case 'fRole': {
+      if (!isOwner()) return toast('เฉพาะเจ้าของระบบ');
+      const id = v.id.trim();
+      if (!/^[a-z][a-z0-9_]{1,20}$/.test(id)) return toast('รหัสต้องเป็นอังกฤษตัวเล็ก เช่น buyer');
+      if (S.roles[id] || id === 'pending') return toast('รหัสนี้มีอยู่แล้ว');
+      const perms = v.base && v.base !== 'admin' ? [...S.roles[v.base].perms] : v.base === 'admin' ? [...S.roles.admin.perms] : [];
+      run(setDoc(dref('roles', id), { name: v.name.trim(), scope: v.scope, perms }), 'เพิ่มบทบาท ' + v.name + ' แล้ว');
+      audit(`เพิ่มบทบาท ${v.name} (${id})`); break;
+    }
     case 'fPt': run(addDoc(col('points'), { name: v.name.trim(), prov: v.prov.trim(), at: serverTimestamp() }), 'เพิ่มจุดขายแล้ว'); audit('เพิ่มจุดขาย ' + v.name + ' (' + v.prov + ')'); break;
     default: return;
   }
